@@ -557,16 +557,24 @@ A `409` names who holds the lab clock: a settlement run is in flight.
 Wait for it, or add `"force": true`.
 
 Every service's own log lines, merged by time — what `podman logs` on each
-container would show, without a shell on the host:
+container would show, without a shell on the host. The lab API reads every
+service once a second and keeps the lines in `logs.db` for a day, so they
+are still there after a service restarted; a line printed in the last
+second may be the next read's.
 
 ```sh
 curl -s 'localhost:8097/v1/logs?q=bcp_7f3a' | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 for l in d['lines']: print(l['at'][11:23], l['service'].ljust(15), l['text'])
-print('next:', d['next'], 'unreachable:', d['unreachable'])"
+print('next:', d['next'], 'prev:', d['prev'], 'unreachable:', d['unreachable'])"
 curl -s 'localhost:8097/v1/logs?services=b4b,banking-circle&since=<next>'   # what arrived since
-curl -s 'localhost:8097/v1/services/settlement/logs?limit=50'                # one service
+curl -s 'localhost:8097/v1/logs?limit=1000&before=<prev>'                    # further back
+curl -s 'localhost:8097/v1/logs?since=0&limit=1000'                          # from the oldest kept
+curl -s -XDELETE 'localhost:8097/v1/logs'                                    # a clean slate before a run, for everyone
+curl -s 'localhost:8097/v1/services/settlement/logs?limit=50'                # one service's own ring, live
 ```
+
+The console's **Logs** view (`#logs`) is the same call, followed live.
 
 ## Screenshots without a browser window
 

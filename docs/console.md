@@ -6,7 +6,8 @@ A control panel for the lab — the thing that turns a set of containers and
 a page of `curl` invocations into something you can hand to someone who
 has not read the repo. Views: **Dashboard** (the home page — the lab at a
 glance, then one run as a sequence diagram), **Vendors**, **Platform**,
-**Verification**, **Banks**, **Merchants**, **Docs** (the guide and the
+**Verification**, **Banks**, **Merchants**, **Logs**, **Environments**,
+**Docs** (the guide and the
 [API reference](#docs); how the platform, its
 test harness, the runner library and this lab fit, and how to set them up),
 **Configuration**.
@@ -666,6 +667,38 @@ before the console existed to notice.
 
 Every one of those steps is a plain HTTP call you can make yourself; the
 console just saves you finding it.
+
+## Logs
+
+Every service's own log lines in one list, merged by time and followed
+live: what `podman logs` would show for each container, without a shell on
+the host, and the same locally and in the cloud. The lab keeps them: the
+lab API reads every service's lines once a second into `logs.db` on its
+volume ([api/lab-api.md](api/lab-api.md#get-v1logs)), so a service's last
+lines are still here after it crashed or restarted. The view reads
+`GET /v1/logs`, the call an agent makes, every two seconds while it is on
+screen.
+
+- **Pick a service, or filter** by any text — a payment id, a MID, an
+  error. The count says how many lines the filters hide.
+- **A long line is one line** until you press *more*; a JSON body at its
+  end opens pretty-printed.
+- **It follows the newest line** while you are at the bottom, and stays put
+  while you scroll up to read. *Load older lines* at the top reads further
+  back, a thousand at a time.
+- **Clear** hides every line so far, in this browser only, so a run you are
+  about to start has the list to itself. *Show them* brings them back, and
+  nobody else is affected.
+- **Delete…** removes lines from the lab for everyone — the picked
+  service's, or every line — after asking. What each container printed to
+  its own log stays.
+
+The lab keeps a day of lines, at most 500,000 (`LAB_LOG_MAX_AGE`,
+`LAB_LOG_MAX_LINES`), and the view's foot says what the running lab is set
+to. It names a service it could not read, and lines a service let go
+before the lab read them. A platform under test can send its own lines
+(`POST /v1/logs`); they show under its name, with the environment it sent
+them in.
 
 ## Environments
 

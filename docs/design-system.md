@@ -969,6 +969,80 @@ amber `running`, red `bad`), *Started*, *Finished*, and *Took*, right-aligned
 in tabular figures at the precision it deserves (950 ms, 16.1 s, 2 m 43 s).
 The emitter's times are on its own clock, so *Took* is the column to read.
 
+### Log view — every service's own lines, followed
+
+An activity panel is what a vendor *says* happened; the log view is what
+each process *printed* — the lines `podman logs` would show, from every
+service at once, merged by time and kept by the lab (`GET /v1/logs`), so a
+service's last lines are still there after it crashed. It is a view of its
+own (**Logs** in the nav), not a card: it has one subject and wants the
+height.
+
+```html
+<div class="logv-bar">                       <!-- filters, then the actions -->
+  <select data-logs-service>…</select> <input data-logs-q placeholder="Filter…">
+  <span class="logv-count">412 lines</span>
+  <button class="ghost small" data-action="logs-clear">Clear</button>
+  <button class="danger small" data-action="logs-delete">Delete…</button>
+</div>
+<div class="logv" data-keep-scroll="logs" data-stick-bottom>
+  <div class="logv-older"><button class="ghost small" data-action="logs-older">Load 1,000 older lines from the lab</button></div>
+  <div class="logv-day">Fri 27 Nov</div>
+  <div class="logv-row">
+    <span class="logv-time">14:02:11.234</span>
+    <span class="logv-svc">banking-circle</span>
+    <span class="logv-text">POST /api/v1/payments/singles body={"amount":…</span>
+    <button class="logv-more" data-log-line="90412">more</button>
+  </div>
+</div>
+```
+
+- **A line is mono, all of it.** Time (wall clock, to the millisecond, so
+  two services' lines in the same second still read in order), the
+  service in a fixed dim column — `name@env` for a line a platform pushed
+  in an environment — then the text. A day separator when the date
+  changes.
+- **No status colour.** A log line carries no level; painting the ones
+  that say *error* red would be a guess, and a guessed colour is a bluff
+  (the run-of-the-mill "will end [Rejected]" is a trap being armed, not a
+  failure). Colour stays where something has *decided* a status.
+- **A long line is one line until asked.** Ellipsised at the box's edge;
+  past 120 characters, or ending in JSON, it carries a **more** toggle that
+  opens it wrapped in full, the JSON pretty-printed. Which lines are open is
+  held in app state keyed by the line's id, like open cards.
+- **It follows the tail, unless you are reading.** Scrolled to the bottom,
+  the box stays at the bottom as lines arrive (`data-stick-bottom`);
+  scrolled up, it stays where you were (`data-keep-scroll`). Lines loaded
+  *above* keep the distance from the bottom instead, so the line under
+  your eye stays put.
+- **Further back is a button at the top, not an endless scroll.** The view
+  draws the newest 2,000 matching lines; *Show older lines* draws more of
+  what the page holds, then *Load 1,000 older lines from the lab* reads the
+  page before them (`before=`). The page holds 20,000 at most and says so
+  by offering the button again.
+- **Filters say what they hide** (contract 10): "Showing 40 of 412". The
+  text filter matches as you type, and is the one input that does **not**
+  pause the poll — its value lives in app state on every keystroke and the
+  re-render puts the focus and caret back, so there is nothing half-typed to
+  lose, and a box that stopped following while it had focus would look
+  broken.
+- **Clear hides; Delete deletes, and the two look different.** *Clear* is a
+  `.ghost`: this browser's mark, kept in `localStorage`, lines up to it
+  hidden, a note saying how many and a button to show them again — no one
+  else is affected. *Delete…* is a `.danger`: one `DELETE /v1/logs` (the
+  picked service's lines, or every line), after a confirm that says it is
+  for everyone and that each container's own log stays (contract 7). A page
+  that sees the store's `generation` move — someone deleted — starts again
+  from the newest lines rather than showing lines that are gone.
+- **It says what it does not have.** A service the lab could not read is a
+  `.note.bad` with its error and since when; lines a service's ring let go
+  before the lab read them are named with the count, amber; a store kept
+  in memory because `logs.db` would not open is said, amber. The foot says
+  how long the lab keeps lines, from the answer's `kept`, not from a
+  constant in the page.
+- **Polls every 2 s while on screen**, from the cursor the last answer gave,
+  and not at all from another view; coming back picks up where it stopped.
+
 ### Download
 
 A file the operator takes away — an `.env`, a certificate, a key — is a

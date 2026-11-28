@@ -357,7 +357,7 @@ address, and has to allow those for as long as it runs on the tunnel.
 | `deploy/aws/lab.sh logs front` | the HTTPS front's log: its certificate, renewals, what it forwarded |
 | `make aws-allow` / `make aws-allowed` | add your address to the allowlist / list both lists; `deploy/aws/lab.sh allow --console <ip> <note>` adds to the console list, `deploy/aws/lab.sh deny <cidr>` takes one off |
 | `make aws-status` | the stack's outputs, the host, the revision it runs, each container |
-| `deploy/aws/lab.sh logs banking-circle` | the last 200 lines (`LAB_TAIL`) of one container |
+| `deploy/aws/lab.sh logs banking-circle` | the last 200 lines (`LAB_TAIL`) of one container, as podman keeps them. Every service's lines are also kept by the lab — a day of them in `logs.db` on the data volume — and read without the host: the console's Logs view, or `GET /v1/logs` with the token |
 | `make aws-shell` | a shell on the host: `sudo podman ps --pod` |
 | `make aws-stop` / `make aws-start` | a stopped host costs only its disks and address; the pod comes back on start |
 | `make aws-destroy` | everything, after you type the stack's name |

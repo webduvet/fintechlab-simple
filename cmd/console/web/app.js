@@ -19,6 +19,7 @@ const state = {
   timer: null,
   env: 'default',       // the environment every view shows (design-system.md, Environment selector)
   envs: null,           // GET /v1/environments, read on every load
+  logs: null,           // the Logs view's lines and cursor (logsState), kept across view switches
 };
 
 /* One view per kind, rather than one page listing every service under three
@@ -52,6 +53,10 @@ const VIEWS = {
   merchants: {
     title: 'Merchants',
     sub: 'Distributor → partner → merchant → outlet. The outlet is what the money cares about: Worldline calls it a submerchant and identifies it by MID.',
+  },
+  logs: {
+    title: 'Logs',
+    sub: 'Every service\'s own log lines, merged by time and followed live — what podman logs would show for each container, without a shell on the host.',
   },
   environments: {
     title: 'Environments',
@@ -246,6 +251,7 @@ async function load() {
         state.data.apiIndex = { error: err.message };
       }
     }
+    if (state.view === 'logs') await loadLogs();
     if (state.view === 'banks') state.data.banks = await api('GET', '/v1/banks');
     if (state.view === 'merchants') state.data.merchants = await api('GET', '/v1/merchants');
     if (state.view === 'config') {
@@ -3415,6 +3421,333 @@ function fmtSeconds(s) {
   return `${+(s / 3600).toFixed(1)}h`;
 }
 
+/* --- logs (design-system.md, Log view) ----------------------------------
+
+   Every service's own lines, kept by the lab and merged by time:
+   GET /v1/logs, the same call an agent makes. The first read is the newest
+   LOGS_PAGE lines; every read after that is what the lab stored since the
+   cursor the last answer gave, so the page only ever asks for what is new.
+   Older lines come on request (before=), a page at a time. */
+
+const LOGS_MS = 2000;      // poll while the view is on screen
+const LOGS_PAGE = 1000;    // one read: the API's page cap
+const LOGS_KEEP = 20000;   // what the page holds; the oldest are let go past it
+const LOGS_SHOW = 2000;    // rows drawn at first; "older" draws more before it reads more
+const LOGS_LONG = 120;     // past this a line carries a "more" toggle
+
+function logsState() {
+  if (!state.logs) {
+    let mark = null;
+    try { mark = Number(localStorage.getItem('console-logs-mark')) || null; } catch (_) { /* private window */ }
+    state.logs = {
+      lines: [],          // {id, service, env, seq, at, text, ms, long}, by time
+      next: null,         // the cursor; null until the first read
+      older: false,       // the lab holds lines older than the oldest here
+      generation: null,   // the store's delete count, as the last answer gave it
+      show: LOGS_SHOW,    // how many of the matching lines are drawn
+      dropped: {},        // service -> lines its ring let go before the lab read them
+      unreachable: [],    // the last answer's
+      kept: null,         // where the lab keeps them, and for how long
+      error: null,
+      service: '',        // the service filter; '' is every one
+      q: '',              // the text filter
+      open: new Set(),    // ids of lines opened in full
+      mark,               // Clear: lines at or before this (ms) are hidden here
+      showCleared: false,
+    };
+  }
+  return state.logs;
+}
+
+/* Reads what is new. Errors are kept on the view, not thrown: a lab API that
+   stops answering must not empty what the page already holds. */
+async function loadLogs() {
+  const L = logsState();
+  try {
+    if (L.next !== null) {
+      // Catch up in pages, but only so far per poll: a view left for an hour
+      // during a busy run comes back in a few polls, not one long stall.
+      for (let page = 0; page < 5; page++) {
+        const r = await api('GET', `/v1/logs?limit=${LOGS_PAGE}&since=${encodeURIComponent(L.next)}`, undefined, { noEnv: true });
+        if (r.generation !== L.generation) {
+          // Someone deleted lines: what this page holds may be gone. Start
+          // again from the newest, as on opening the view.
+          L.next = null;
+          break;
+        }
+        logsTake(L, r);
+        L.next = r.next;
+        if ((r.lines || []).length < LOGS_PAGE) break;
+      }
+    }
+    if (L.next === null) {
+      const r = await api('GET', `/v1/logs?limit=${LOGS_PAGE}`, undefined, { noEnv: true });
+      L.lines = [];
+      L.open.clear();
+      L.show = LOGS_SHOW;
+      logsTake(L, r);
+      L.next = r.next;
+      L.older = !!r.older;
+      L.generation = r.generation;
+    }
+    L.error = null;
+  } catch (err) {
+    L.error = err.message;
+  }
+}
+
+/* One answer into the page: its lines merged in by time (a line read a
+   second late still lands where it was printed), and what it says about the
+   lab's side. */
+function logsTake(L, r) {
+  const have = new Set(L.lines.map((l) => l.id));
+  for (const l of r.lines || []) if (!have.has(l.id)) L.lines.push(withMs(l));
+  L.lines.sort((a, b) => a.ms - b.ms || a.id - b.id);
+  if (L.lines.length > LOGS_KEEP) {
+    L.lines.splice(0, L.lines.length - LOGS_KEEP);
+    L.older = true;
+  }
+  L.dropped = r.dropped || {};
+  L.unreachable = r.unreachable || [];
+  L.kept = r.kept || null;
+}
+
+/* Further back: first draw more of what the page holds, then read the page
+   of lines before the oldest it holds. */
+async function loadOlderLogs() {
+  const L = logsState();
+  const { out } = logsVisible(L);
+  if (out.length > L.show) {
+    L.show += LOGS_SHOW;
+    return;
+  }
+  if (!L.older || !L.lines.length) return;
+  const oldest = Math.min(...L.lines.map((l) => l.id));
+  const r = await api('GET', `/v1/logs?limit=${LOGS_PAGE}&before=${oldest}`, undefined, { noEnv: true });
+  if (r.generation !== L.generation) {
+    L.next = null;
+    return;
+  }
+  const before = L.lines.length;
+  logsTake(L, r);
+  L.older = !!r.older && L.lines.length < LOGS_KEEP;
+  L.show += L.lines.length - before;
+}
+
+/* Each line as the view needs it: its time in ms, and whether it is long
+   enough to need a "more" (worked out once, not on every render). */
+function withMs(l) {
+  const text = String(l.text || '');
+  return { ...l, text, ms: Date.parse(l.at) || 0, long: text.length > LOGS_LONG || !!jsonTail(text, true) };
+}
+
+/* What the filters and the clear mark leave, and what each hid. */
+function logsVisible(L) {
+  const q = L.q.trim().toLowerCase();
+  let cleared = 0;
+  let filtered = 0;
+  const out = [];
+  for (const l of L.lines) {
+    if (L.mark && !L.showCleared && l.ms <= L.mark) { cleared++; continue; }
+    if ((L.service && l.service !== L.service) ||
+        (q && !l.text.toLowerCase().includes(q) && !l.service.includes(q))) { filtered++; continue; }
+    out.push(l);
+  }
+  return { out, cleared, filtered };
+}
+
+const plural = (k, one, many = `${one}s`) => `${k.toLocaleString()} ${k === 1 ? one : many}`;
+
+function renderLogs() {
+  const L = logsState();
+  const { out, cleared, filtered } = logsVisible(L);
+  const markedBefore = L.mark ? L.lines.filter((l) => l.ms <= L.mark).length : 0;
+
+  // Every service the lab reads logs from, and every platform that pushed
+  // some, with how many lines the page holds for each.
+  const counts = {};
+  for (const l of L.lines) counts[l.service] = (counts[l.service] || 0) + 1;
+  const ids = [];
+  for (const s of ((state.data.overview && state.data.overview.services) || [])) {
+    if (!s.plugin) ids.push(s.id);
+  }
+  for (const id of Object.keys(counts).sort()) if (!ids.includes(id)) ids.push(id);
+  if (L.service && !ids.includes(L.service)) ids.push(L.service);
+  const options = [`<option value="">All services</option>`].concat(ids.map((id) =>
+    `<option value="${esc(id)}" ${id === L.service ? 'selected' : ''}>${esc(id)}${counts[id] ? ` (${counts[id]})` : ''}</option>`));
+
+  const shown = L.lines.length - cleared;
+  const count = filtered ? `Showing ${out.length.toLocaleString()} of ${plural(shown, 'line')}` : plural(out.length, 'line');
+  const target = L.service ? `every stored line of ${L.service}` : 'every stored line';
+
+  const bar = `<div class="logv-bar">
+      <select data-logs-service aria-label="Service">${options.join('')}</select>
+      <input type="search" data-logs-q value="${esc(L.q)}" placeholder="Filter — a payment id, a MID, an error…" aria-label="Filter the lines">
+      <span class="logv-count">${count}</span>
+      <button class="ghost small" data-action="logs-clear" title="Hide every line so far, in this browser only">Clear</button>
+      <button class="danger small" data-action="logs-delete" data-service="${esc(L.service)}"
+        title="Delete ${esc(target)} from the lab, for everyone">Delete…</button>
+    </div>`;
+
+  const notes = [];
+  if (L.error) notes.push(`<div class="note bad">Could not read the logs — ${esc(L.error)}. The lines below are what this page read before.</div>`);
+  if (L.kept && L.kept.error) notes.push(`<div class="note warn">${esc(L.kept.error)}.</div>`);
+  if (L.unreachable.length) {
+    notes.push(`<div class="note bad">Not read: ${L.unreachable.map((u) =>
+      `<span class="mono">${esc(u.service)}</span> — ${esc(u.error)}${u.since ? ` (since ${esc(clockMs(Date.parse(u.since)))})` : ''}`).join('; ')}.
+      Its lines are missing below, not absent from it; they come in once it answers.</div>`);
+  }
+  const lost = Object.entries(L.dropped).filter(([, k]) => k > 0);
+  if (lost.length) {
+    notes.push(`<div class="note warn">Lines a service let go before the lab read them: ${lost.map(([svc, k]) =>
+      `<span class="mono">${esc(svc)}</span> ${k}`).join(', ')}. The lab reads each service every second; more than
+      <span class="mono">SIM_LOG_RING</span> lines (2000 unless set) in a second overflows it.</div>`);
+  }
+  if (L.mark && markedBefore) {
+    notes.push(L.showCleared
+      ? `<div class="note">Showing the ${plural(markedBefore, 'line')} from before you cleared at
+          <span class="mono">${esc(clockMs(L.mark))}</span>. <button class="ghost small" data-action="logs-show-cleared">Hide them</button></div>`
+      : `<div class="note">Cleared at <span class="mono">${esc(clockMs(L.mark))}</span> — ${plural(markedBefore, 'earlier line')}
+          hidden here, in this browser. The lab still keeps them; <b>Delete…</b> removes them for everyone.
+          <button class="ghost small" data-action="logs-show-cleared">Show them</button></div>`);
+  }
+
+  let body;
+  if (L.next === null && !L.error) {
+    body = `<div class="empty">Reading the lab's logs…</div>`;
+  } else if (!out.length) {
+    body = `<div class="empty">${
+      filtered ? `No line matches — the filter hides all ${shown.toLocaleString()}.`
+      : cleared ? 'Nothing since you cleared. Lines land here as the services print them — run a settlement and watch them arrive.'
+      : 'Nothing logged yet. Every service\'s lines land here within a second of it printing them — run a settlement, or call a vendor, and watch them arrive.'}</div>`;
+  } else {
+    const drawn = out.slice(-L.show);
+    const hidden = out.length - drawn.length;
+    const rows = [];
+    if (hidden || L.older) {
+      rows.push(`<div class="logv-older"><button class="ghost small" data-action="logs-older">${
+        hidden ? `Show ${Math.min(hidden, LOGS_SHOW).toLocaleString()} older lines` : `Load ${LOGS_PAGE.toLocaleString()} older lines from the lab`}</button>
+        <span>${hidden ? `${plural(hidden, 'more line')} on this page before these` : 'the lab keeps older lines than these'}</span></div>`);
+    }
+    let day = '';
+    for (const l of drawn) {
+      const d = new Date(l.ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+      if (d !== day) {
+        day = d;
+        rows.push(`<div class="logv-day">${esc(d)}</div>`);
+      }
+      rows.push(logvRow(l, L));
+    }
+    body = rows.join('');
+  }
+
+  // What the lab keeps, as the lab API says it, not as this page assumes.
+  const k = L.kept;
+  const keptNote = !k ? '' : k.in === 'memory'
+    ? 'The lab keeps these lines in memory: they go when the lab API restarts.'
+    : `The lab keeps every service's lines ${k.max_age && k.max_age !== '0s' ? `for ${esc(fmtAge(k.max_age))}` : 'with no age limit'}${
+      k.max_lines ? `, at most ${Number(k.max_lines).toLocaleString()}` : ''} — they outlive the service that printed them.`;
+  const envNote = state.env && state.env !== 'default'
+    ? ' These are the lab\'s logs, not one environment\'s: every environment\'s traffic is in them.'
+    : '';
+
+  return `${bar}${notes.join('')}
+    <div class="logv" data-keep-scroll="logs" data-stick-bottom>${body}</div>
+    <div class="log-foot">${keptNote} Clear hides lines here only; Delete removes them for everyone,
+      and what each service printed stays in its container's own log.${envNote}</div>`;
+}
+
+/* 24h0m0s → a day; 90m0s → 90 minutes: Go's duration, said. */
+function fmtAge(d) {
+  const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?$/.exec(d);
+  if (!m) return d;
+  const mins = (+(m[1] || 0)) * 60 + (+(m[2] || 0));
+  if (mins && mins % 1440 === 0) return mins === 1440 ? 'a day' : `${mins / 1440} days`;
+  if (mins && mins % 60 === 0) return mins === 60 ? 'an hour' : `${mins / 60} hours`;
+  if (mins) return `${mins} minutes`;
+  return d;
+}
+
+function logvRow(l, L) {
+  const open = L.open.has(l.id);
+  const json = open ? jsonTail(l.text) : null;
+  const text = json
+    ? `${highlight(l.text.slice(0, json.at), L.q)}<span class="logv-json">${esc(json.pretty)}</span>`
+    : highlight(l.text, L.q);
+  const who = l.env ? `${l.service}@${l.env}` : l.service;
+  return `<div class="logv-row${open ? ' is-open' : ''}">
+    <span class="logv-time">${esc(clockMs(l.ms))}</span>
+    <span class="logv-svc" title="${esc(l.env ? `${l.service}, pushed in environment ${l.env}` : l.service)}">${esc(who)}</span>
+    <span class="logv-text">${text}</span>
+    ${l.long ? `<button class="logv-more" type="button" data-log-line="${l.id}" aria-expanded="${open}">${open ? 'less' : 'more'}</button>` : ''}
+  </div>`;
+}
+
+/* A JSON object or array ending the line — a request body, an answer — and
+   where it starts. Only the first few braces are tried: a line is not
+   searched for every one. With probe, only whether there is one. */
+function jsonTail(text, probe = false) {
+  let from = 0;
+  for (let tries = 0; tries < 4; tries++) {
+    const i = text.slice(from).search(/[[{]/);
+    if (i < 0) return null;
+    const at = from + i;
+    const tail = text.slice(at).trim();
+    if (tail.length > 2 && /[\]}]$/.test(tail)) {
+      try {
+        const v = JSON.parse(tail);
+        if (v && typeof v === 'object') return probe ? { at } : { at, pretty: JSON.stringify(v, null, 2) };
+      } catch (_) { /* not this brace */ }
+    }
+    from = at + 1;
+  }
+  return null;
+}
+
+/* The text, escaped, with the filter's matches marked. */
+function highlight(text, q) {
+  const needle = (q || '').trim().toLowerCase();
+  if (!needle) return esc(text);
+  const lower = text.toLowerCase();
+  let out = '';
+  let i = 0;
+  for (let j = lower.indexOf(needle); j >= 0; j = lower.indexOf(needle, i)) {
+    out += esc(text.slice(i, j)) + `<mark>${esc(text.slice(j, j + needle.length))}</mark>`;
+    i = j + needle.length;
+  }
+  return out + esc(text.slice(i));
+}
+
+function clockMs(ms) {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+}
+
+/* The filters re-render on every change. renderView gives the text box
+   back its focus and caret, which is why it does not pause the poll
+   (isEditing). */
+function bindLogs(root) {
+  const L = state.logs;
+  if (!L) return;
+  const sel = root.querySelector('[data-logs-service]');
+  if (sel) sel.addEventListener('change', () => { L.service = sel.value; renderView(); });
+  const q = root.querySelector('[data-logs-q]');
+  if (q) {
+    q.addEventListener('input', () => { L.q = q.value; renderView(); });
+  }
+  const box = root.querySelector('.logv');
+  if (box) {
+    box.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-log-line]');
+      if (!btn) return;
+      const key = Number(btn.dataset.logLine);
+      if (L.open.has(key)) L.open.delete(key); else L.open.add(key);
+      renderView();
+    });
+  }
+}
+
 /* --- actions ------------------------------------------------------------ */
 
 const ACTIONS = {
@@ -3859,6 +4192,39 @@ const ACTIONS = {
     toast('Batch deleted', `${r.deleted}: ${r.merchants} merchant(s) gone from the registry`);
   },
   refresh: async () => { },
+  /* Clear and its undo are this browser's alone: a mark at the newest line
+     read (on the lab's clock, not this machine's), kept in localStorage.
+     Nothing is deleted from any service. */
+  'logs-clear': async () => {
+    const L = logsState();
+    const newest = L.lines.length ? L.lines[L.lines.length - 1].ms : Date.now();
+    L.mark = newest;
+    L.showCleared = false;
+    L.open.clear();
+    try { localStorage.setItem('console-logs-mark', String(newest)); } catch (_) { /* private window */ }
+  },
+  'logs-show-cleared': async () => {
+    const L = logsState();
+    L.showCleared = !L.showCleared;
+  },
+  /* Lines arrive above what is being read, so the next render keeps the
+     distance from the bottom rather than from the top: the line under the
+     reader's eye stays there. */
+  'logs-older': async () => {
+    const box = $('#content .logv');
+    if (box) logsState().fromBottom = box.scrollHeight - box.scrollTop;
+    await loadOlderLogs();
+  },
+  /* Delete is the lab's, not this page's: gone for everyone reading. The
+     confirm says what stays — stdout, which is not the lab's to delete. */
+  'logs-delete': async (d) => {
+    const svc = d.service;
+    const what = svc ? `every stored log line of ${svc}` : 'every stored log line in the lab';
+    if (!confirm(`Delete ${what}? They go for everyone reading the logs, not only for you. What each service printed stays in its container's own log (podman logs).`)) return;
+    const r = await api('DELETE', `/v1/logs${svc ? `?services=${encodeURIComponent(svc)}` : ''}`, undefined, { noEnv: true });
+    toast('Logs deleted', `${plural(r.deleted, 'line')} of ${svc || 'every service'}`, 'good');
+    logsState().next = null;
+  },
 };
 
 function bindChanges(root) {
@@ -4086,10 +4452,23 @@ function renderView() {
     state.view === 'banks' ? renderBanks() :
     state.view === 'merchants' ? renderMerchants() :
     state.view === 'environments' ? renderEnvironments() :
+    state.view === 'logs' ? renderLogs() :
     state.view === 'docs' ? renderDocs() :
     renderConfig();
 
   const content = $('#content');
+  // The environment note is about records; the logs are the lab's, and say
+  // so themselves.
+  const page = (state.error ? `<div class="note bad">${esc(state.error)}</div>` : '') +
+    (state.view === 'environments' || state.view === 'logs' ? '' : sharedNote()) + html;
+  bindActions($('#topbar-actions'));
+  // The Logs view is thousands of rows that mostly have not changed since
+  // the last poll two seconds ago: the same page is not drawn again.
+  if (state.view === 'logs' && page === lastLogsPage && content.querySelector('.logv')) {
+    renderDrawer();
+    return;
+  }
+  lastLogsPage = state.view === 'logs' ? page : null;
   // Keep the scroll position across a re-render. The poll rebuilds the
   // view every few seconds, and a page that jumps back to the top while
   // you are reading the retry table is a page you close.
@@ -4099,21 +4478,48 @@ function renderView() {
   // half-way down a log was thrown back to its first row every five seconds.
   const inner = new Map([...content.querySelectorAll('[data-keep-scroll]')]
     .map((el) => [el.dataset.keepScroll, el.scrollTop]));
-  content.innerHTML = (state.error ? `<div class="note bad">${esc(state.error)}</div>` : '') +
-    (state.view === 'environments' ? '' : sharedNote()) + html;
+  // A box that follows its tail (data-stick-bottom) stays at the bottom if
+  // it was there, and starts there.
+  const atBottom = new Map([...content.querySelectorAll('[data-keep-scroll][data-stick-bottom]')]
+    .map((el) => [el.dataset.keepScroll, el.scrollTop + el.clientHeight >= el.scrollHeight - 8]));
+  // The Logs filter does not pause the poll (isEditing), so a re-render
+  // may land while it is being typed in: it gets its focus and caret back.
+  const active = document.activeElement;
+  const typing = active && content.contains(active) && active.matches('[data-logs-q]')
+    ? [active.selectionStart, active.selectionEnd] : null;
+  content.innerHTML = page;
+  if (typing) {
+    const again = content.querySelector('[data-logs-q]');
+    if (again) {
+      again.focus({ preventScroll: true });
+      try { again.setSelectionRange(typing[0], typing[1]); } catch (_) { /* nothing to put back */ }
+    }
+  }
   content.querySelectorAll('[data-keep-scroll]').forEach((el) => {
-    const top = inner.get(el.dataset.keepScroll);
+    const key = el.dataset.keepScroll;
+    if (key === 'logs' && state.logs && state.logs.fromBottom != null) {
+      el.scrollTop = el.scrollHeight - state.logs.fromBottom;
+      state.logs.fromBottom = null;
+      return;
+    }
+    if (el.hasAttribute('data-stick-bottom') && atBottom.get(key) !== false) {
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    const top = inner.get(key);
     if (top) el.scrollTop = top;
   });
   content.scrollTop = scroll;
   bindCards(content);
   bindActions(content);
-  bindActions($('#topbar-actions'));
   bindChanges(content);
   bindFlow(content);
+  bindLogs(content);
   scrollToFocus();
   renderDrawer();
 }
+
+let lastLogsPage = null;
 
 /* The hash is the view, and optionally the one thing open in it:
    #vendors/b4b opens the B4B card, #vendors/b4b:payments that card and its
@@ -4182,6 +4588,9 @@ function isEditing() {
   const el = document.activeElement;
   // A ticked checkbox holds nothing half-typed, so it does not pause the poll.
   if (el && el.tagName === 'INPUT' && el.type === 'checkbox') return false;
+  // Nor does the Logs filter: its value is in state on every keystroke and a
+  // re-render gives it back its focus and caret (bindLogs).
+  if (el && el.matches && el.matches('[data-logs-q]')) return false;
   return !!el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
 }
 
@@ -4240,7 +4649,8 @@ function init() {
     sinceLoad += 250;
     const run = state.data.flow && state.data.flow.run;
     const live = state.view === 'dashboard' && run && !run.finished_at;
-    if (sinceLoad < (live ? FLOW_LIVE_MS : FLOW_IDLE_MS)) return;
+    const every = live ? FLOW_LIVE_MS : state.view === 'logs' ? LOGS_MS : FLOW_IDLE_MS;
+    if (sinceLoad < every) return;
     sinceLoad = 0;
     load();
   }, 250);
