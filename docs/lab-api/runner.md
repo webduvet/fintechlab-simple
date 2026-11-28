@@ -47,7 +47,7 @@ can include the platform's side when the platform offers it:
 | Field | Called by | Contract |
 | --- | --- | --- |
 | `reset_path` | `POST /v1/lab/reset`, after the sims | `POST base_url+reset_path {"scope": "flow" \| "all"}` → `200 {"cleared": {…}}`. What it clears (the settle DB's runs and payouts, say) is the platform's business. `409` with a reason when it cannot right now (a run in flight) |
-| `logs_path` | `GET /v1/logs` | `GET base_url+logs_path?since=&limit=&q=`, answering in the sims' log shape ([sim-control.md §5](sim-control.md#5-get-simlogs)), so the platform's lines merge with the vendors' |
+| `logs_path` | `GET /v1/logs` | `GET base_url+logs_path?since=&limit=&q=`, answering in the sims' log shape ([sim-control.md §5](sim-control.md#5-get-simlogs)), so the platform's lines merge with the vendors'. Until then a platform pushes them: `POST /v1/logs` ([api/lab-api.md](../api/lab-api.md#post-v1logs)) |
 
 The library would add a `LogRing` (the same ring the Go sims use, fed from
 the `Supervisor`'s prefixed child output) and a `logsHandler`, as it has

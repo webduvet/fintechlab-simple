@@ -228,40 +228,103 @@ first, for its holds; on `all`, the lab API's merchant registry.
 ### `GET /v1/logs`
 
 Every service's own log lines ([the control
-contract](README.md#the-control-contract)), merged by time: what
-`podman logs` on each container would show, through one address.
+contract](README.md#the-control-contract)), kept by the lab and merged by
+time: what `podman logs` on each container would show, through one
+address, and still there after the container restarted.
+
+The lab API reads every service's `GET /sim/logs` once a second
+(`LAB_LOG_POLL`) and stores what is new in `logs.db`, beside the lab's
+database on its volume (`LAB_LOG_DB`; `off` keeps it in memory). A line is
+kept for a day (`LAB_LOG_MAX_AGE`, `0` for no limit), the store for its
+newest 500,000 lines (`LAB_LOG_MAX_LINES`), and until someone deletes it
+([`DELETE /v1/logs`](#delete-v1logs)). A read is a query on the store; it
+calls no service, so a line printed in the last second may be the next
+read's.
 
 **Query parameters**
 
 | | |
 | --- | --- |
-| `services` | comma-separated service ids; omitted, every lab service |
-| `q` | case-insensitive substring filter, applied by each service |
-| `since` | a previous answer's `next`; omitted, the newest `limit` lines across the lab |
+| `services` | comma-separated service ids — a lab service, or a platform that pushed lines; omitted, every one |
+| `q` | case-insensitive substring filter on the text |
+| `since` | a previous answer's `next`: the oldest `limit` lines after it; `0` is from the oldest line held |
+| `before` | a previous answer's `prev`: the newest `limit` lines before it, to read further back |
 | `limit` | 1–1000, default 200 |
+
+With neither `since` nor `before`, the newest `limit` lines.
 
 **Answers** — `200`:
 
 ```json
 {"lines": [
-   {"service": "b4b", "seq": 911, "at": "2026-11-07T09:14:01.870Z", "text": "b4b: banking circle bridge call for payment … ok"},
-   {"service": "banking-circle", "seq": 1841, "at": "2026-11-07T09:14:02.114Z", "text": "…"}],
- "next": "eyJiNGIiOjkxMSwiYmFua2luZy1jaXJjbGUiOjE4NDF9",
- "dropped": {"b4b": 0, "banking-circle": 0},
- "unreachable": [{"service": "aci", "error": "no GET /sim/logs: a build from before the control contract?"}]}
+   {"id": 90412, "service": "b4b", "seq": 911, "at": "2026-11-07T09:14:01.870Z", "text": "b4b: banking circle bridge call for payment … ok"},
+   {"id": 90413, "service": "banking-circle", "seq": 1841, "at": "2026-11-07T09:14:02.114Z", "text": "…"},
+   {"id": 90414, "service": "local-runner", "env": "sbx", "seq": 0, "at": "2026-11-07T09:14:02.300Z", "text": "…"}],
+ "next": "90414", "prev": "90412", "older": true,
+ "generation": 0,
+ "dropped": {"banking-circle": 12},
+ "unreachable": [{"service": "aci", "error": "no GET /sim/logs: a build from before the control contract?", "since": "2026-11-07T08:50:00Z"}],
+ "kept": {"in": "/console-data/logs.db", "max_age": "24h0m0s", "max_lines": 500000}}
 ```
 
-Lines are oldest first. `next` is an opaque cursor holding one position per
-service; pass it back as `since` and the next read starts after the last
-line each service showed — a page cut at `limit` loses nothing. `since=e30`
-(an empty cursor) reads every line each service still holds, from the
-start. `dropped` counts, per service, lines after the cursor its ring no
-longer holds. A service that does not answer is listed under
-`unreachable` and keeps its place in the cursor; the rest still answer.
-`400` for an unknown service, a `limit` out of range or a cursor this API
-did not give.
+Lines are oldest first, in the order the lab stored them: by time, as each
+second's reads are stored together. `id` is the store's own and only ever
+grows; `seq` is the line's number in its service's ring (`0` for a pushed
+line); `env` names the environment a platform pushed it in. `next` and
+`prev` are cursors: `since=next` reads on and never skips or repeats a
+line, whatever is deleted around it, and a filtered read still moves past
+lines it did not match; `before=prev` reads further back while `older` is
+true. `generation` counts deletes: a reader that sees it change knows lines
+it holds are gone. `dropped` counts, per service, lines its ring let go
+before the lab read them (a burst bigger than `SIM_LOG_RING` in a second),
+since its lines were last deleted. `unreachable` names the services the
+lab could not read on its last try, and since when; their lines resume once
+they answer. `kept` is where the store is and its limits, with an `error`
+when `logs.db` could not be opened and the lab keeps lines in memory.
+`400` for an unknown service, a `limit` out of range, a cursor this API did
+not give, or `since` with `before`.
 
-**Reaches** — each service's `GET /sim/logs`, in parallel.
+**Reaches** — the lab's log store, which the lab API fills each second
+from every service's `GET /sim/logs`.
+
+### `DELETE /v1/logs`
+
+Delete stored lines: every service's, or those named in `services`
+(comma-separated, as for `GET`). They are gone for every reader. The
+services' own rings and stdout are untouched, and the lab does not read
+back what a ring still holds: only lines printed after the delete come in.
+
+**Answers** — `200` `{"deleted": 41203, "services": ["banking-circle"], "generation": 3}`;
+`services` is `null` when every line went. `400` for an unknown service.
+
+**Reaches** — the lab's log store.
+
+### `POST /v1/logs`
+
+A platform's own log lines, stored beside the lab's so they read in one
+timeline. The lab reads no log of a platform's — it has no ring here — so a
+platform that wants its lines in the Logs view sends them, a batch at a
+time.
+
+```json
+{"service": "local-runner",
+ "lines": [{"text": "run sttl_2026-11-07 started: 3 files"},
+           {"at": "2026-11-07T09:14:02.300Z", "text": "stage ingest done in 1.2s"}]}
+```
+
+`service` is the name the lines are shown under: lower-case letters,
+digits, `.`, `-` and `_`, at most 64, and not a lab service's — a lab
+service's lines come from its own log and nothing else writes them. `at`
+is when the line was printed, on the wall clock (default now); `text` is
+at most 64 KiB, and 1 to 1000 lines go in one call. The lines are stamped
+with the environment the call is in, so an environment's token pushes its
+own.
+
+**Answers** — `200` `{"stored": 2}`. `400` for a name that is not one, a
+lab service's name, no lines or too many, a line too long, or an unknown
+field.
+
+**Reaches** — the lab's log store.
 
 ### `GET /v1/flow`
 

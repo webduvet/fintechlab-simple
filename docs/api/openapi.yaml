@@ -1186,23 +1186,57 @@ paths:
       externalDocs:
         url: docs/api/lab-api.md#post-v1labreset
   /v1/logs:
-    get:
-      operationId: getLogs
-      summary: Every service's log lines, merged by time, behind one cursor
-      description: 'Reaches: every service''s GET /sim/logs.'
+    delete:
+      operationId: deleteLogs
+      summary: Delete the lab's stored log lines, every service's or some
+      description: 'Reaches: the lab''s log store.'
       tags:
         - lab
       parameters:
         - name: services
           in: query
           required: false
-          description: comma-separated service ids; omitted, every lab service
+          description: comma-separated service ids; omitted, every line of every service
+          schema:
+            type: string
+      responses:
+        "200":
+          description: done
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: 'an error: 400 the caller can fix, 404 unknown, 409 refused by state, 501 not here by design, 502 a peer failed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      externalDocs:
+        url: docs/api/lab-api.md#delete-v1logs
+    get:
+      operationId: getLogs
+      summary: Every service's log lines, kept by the lab, merged by time, behind one cursor
+      description: 'Reaches: the lab''s log store, filled each second from every service''s GET /sim/logs.'
+      tags:
+        - lab
+      parameters:
+        - name: services
+          in: query
+          required: false
+          description: comma-separated service ids (a lab service, or a platform that pushed lines); omitted, every one
           schema:
             type: string
         - name: since
           in: query
           required: false
-          description: 'a previous answer''s next: lines after it; omitted, the newest limit lines'
+          description: 'a previous answer''s next: the oldest limit lines after it'
+          schema:
+            type: string
+        - name: before
+          in: query
+          required: false
+          description: 'a previous answer''s prev: the newest limit lines before it, to read further back'
           schema:
             type: string
         - name: limit
@@ -1214,7 +1248,7 @@ paths:
         - name: q
           in: query
           required: false
-          description: case-insensitive substring filter
+          description: case-insensitive substring filter on the text
           schema:
             type: string
       responses:
@@ -1232,6 +1266,56 @@ paths:
                 $ref: '#/components/schemas/Error'
       externalDocs:
         url: docs/api/lab-api.md#get-v1logs
+    post:
+      operationId: postLogs
+      summary: Store a platform's own log lines beside the lab's
+      description: 'Reaches: the lab''s log store.'
+      tags:
+        - lab
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                lines:
+                  description: 1 to 1000 lines, oldest first
+                  items:
+                    additionalProperties: false
+                    properties:
+                      at:
+                        description: when it was printed, RFC 3339 on the wall clock; default now
+                        type: string
+                      text:
+                        description: the line, at most 64 KiB
+                        type: string
+                    required:
+                      - text
+                    type: object
+                  type: array
+                service:
+                  description: 'the name the lines are shown under: lower-case letters, digits, ''.'', ''-'', ''_''; not a lab service''s'
+                  type: string
+              required:
+                - service
+                - lines
+              type: object
+      responses:
+        "200":
+          description: done
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: 'an error: 400 the caller can fix, 404 unknown, 409 refused by state, 501 not here by design, 502 a peer failed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      externalDocs:
+        url: docs/api/lab-api.md#post-v1logs
   /v1/merchants:
     get:
       operationId: getMerchants

@@ -80,7 +80,11 @@ catalogue, so a sim that adds a hook needs no `lab-api` release.
 **[DECIDED 2026-10-20: read logs; shape PROPOSED]**
 
 The process's own log output: what `podman logs` shows today, kept in a
-ring of the last `SIM_LOG_RING` lines (default 2000). Every sim logs
+ring of the last `SIM_LOG_RING` lines (default 2000), each for at most
+`SIM_LOG_MAX_AGE` (a Go duration, default `24h`; `0` for no limit) — a
+line leaves when a newer one needs its slot or when it is a day old,
+whichever comes first, and every line goes when the process restarts. The
+lab keeps no history of runs beyond that, on purpose. Every sim logs
 through the standard `log` package, so this is one shared tee on
 `log.SetOutput`. Nothing else changes, and stdout carries the same lines
 as before.
@@ -92,6 +96,7 @@ GET /sim/logs?since=1840&limit=200&q=bcp_7f3a
 ```json
 {
   "service": "banking-circle",
+  "started_at": "2026-10-20T08:00:01Z",
   "lines": [
     {"seq": 1841, "at": "2026-10-20T09:14:02.114Z", "text": "banking-circle: next 1 outgoing payment(s) will end [Rejected]"}
   ],
@@ -108,8 +113,12 @@ GET /sim/logs?since=1840&limit=200&q=bcp_7f3a
 
 `dropped` counts lines between `since` and the oldest line still held. It
 is non-zero when the reader fell behind the ring, so a gap is never silent.
-There are no levels, because the services log without them today. Like
-activity, this is a window onto a run, not a record of one.
+`started_at` is when the ring's process started: `seq` starts again from 1
+after a restart, and a reader that sees `started_at` change reads from the
+start. There are no levels, because the services log without them today.
+Like activity, the ring is a window onto a run, not a record of one; the
+record is the lab's — the lab API reads every ring once a second into its
+own store ([GET /v1/logs](../api/lab-api.md#get-v1logs)).
 
 The stream form, `GET /sim/logs/stream` (Server-Sent Events, one event per
 line), comes in [phase 2](plan.md#phase-2--streams-and-the-console-on-v1).

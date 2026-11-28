@@ -94,7 +94,9 @@ func (a *app) apiRoutes() []route {
 		{"GET", "/v1/flow", "/api/flow", "lab", "The settlement run as a sequence: participants, hops, counts, report", "each vendor's GET /sim/activity, the plugin's status_path", a.flow},
 		{"GET", "/v1/flow/hops/{id}", "/api/flow/hops/{id}", "lab", "The events behind one arrow of the run diagram", "same reads as GET /v1/flow", a.flowHop},
 		{"POST", "/v1/lab/reset", "", "lab", "Reset every service in order, producers first and the clock last", "every service's POST /sim/reset; the merchant registry on all", a.labReset},
-		{"GET", "/v1/logs", "", "lab", "Every service's log lines, merged by time, behind one cursor", "every service's GET /sim/logs", a.labLogs},
+		{"GET", "/v1/logs", "", "lab", "Every service's log lines, kept by the lab, merged by time, behind one cursor", "the lab's log store, filled each second from every service's GET /sim/logs", a.labLogs},
+		{"DELETE", "/v1/logs", "", "lab", "Delete the lab's stored log lines, every service's or some", "the lab's log store", a.deleteLogs},
+		{"POST", "/v1/logs", "", "lab", "Store a platform's own log lines beside the lab's", "the lab's log store", a.pushLogs},
 		{"GET", "/v1/stand-ins", "/api/stand-ins", "lab", "The stand-ins: shown or hidden, and how each is wired, read live", "settlement+aci /sim/connected, banking-circle subscriptions", a.listStandIns},
 		{"POST", "/v1/stand-ins/{id}", "/api/stand-ins/{id}", "lab", "Show, hide, connect or disconnect one stand-in", "settlement+aci POST /sim/connected; BC /sim/subscription/{id}/(de)activate", a.setStandIn},
 

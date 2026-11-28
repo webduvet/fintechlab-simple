@@ -85,7 +85,8 @@ func (c *Control) Addr() string { return c.addr }
 // a request line, like the vendor port's: a payout returned or an outcome
 // flipped from the lab is something that happened to the simulation, and
 // GET /sim/logs is where to look for it (the ring leaves out the health
-// probes and the log reads themselves).
+// probes and every GET of the control surface: the lab looking, not
+// acting).
 func (c *Control) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(c.allow) > 0 && !c.allowed(r.RemoteAddr) {

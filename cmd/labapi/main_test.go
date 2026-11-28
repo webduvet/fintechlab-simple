@@ -38,6 +38,8 @@ func testApp(t *testing.T, peers *httptest.Server) *app {
 		prov:  &console.Provisioner{Client: client, Registry: reg, B4BURL: base, WorldlineURL: base},
 	}
 	a.mon = console.NewMonitor(cat, func(console.Service) *http.Client { return client }, time.Hour, time.Second)
+	a.logs = openLogs("off")
+	t.Cleanup(func() { a.logs.store.Close() })
 	a.bc = &console.BankingCircleBank{BaseURL: base, Client: client}
 	a.banks = console.NewBanks(
 		&console.CoreLedgerBank{BaseURL: base, Client: client},

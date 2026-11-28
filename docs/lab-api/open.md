@@ -63,7 +63,10 @@ question. Each has the proposal the draft currently assumes.
 
 11. **Plugin `reset_path` and `logs_path`**, so the lab's reset and logs
     take in the platform's side. [runner.md §3](runner.md#3-the-plugin-contract).
-    *Proposal:* yes, both optional, in phase 2.
+    *Proposal:* yes, both optional, in phase 2. *Since 2026-11-28* a
+    platform can already push its lines (`POST /v1/logs`), which also works
+    for a deployed platform the lab cannot reach; `logs_path` would be the
+    pull alternative, read into the same store.
 
 12. **Does reset clear a sim's log ring?**
     [sim-control.md §6](sim-control.md#6-post-simreset).

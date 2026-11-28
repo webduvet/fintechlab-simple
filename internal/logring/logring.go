@@ -1,5 +1,8 @@
 // Package logring keeps a process's own log lines in a fixed-size ring and
-// serves them at GET /sim/logs (docs/lab-api/sim-control.md §5).
+// serves them at GET /sim/logs (docs/lab-api/sim-control.md §5). A line
+// leaves the ring when a newer one needs its slot, or when it is older than
+// the ring's age limit (a day unless SIM_LOG_MAX_AGE says otherwise),
+// whichever comes first.
 //
 // Every service logs through the standard log package, so one tee on
 // log.SetOutput is all it takes: stdout carries exactly what it did before,
@@ -41,35 +44,71 @@ type Ring struct {
 	seq   int64
 	part  []byte // a line written without its newline yet
 	now   func() time.Time
+	// maxAge is how long a line is kept at most; zero keeps it until its
+	// slot is needed.
+	maxAge time.Duration
+	// born is when the ring was made, which is when its process started:
+	// a reader that sees it change knows the seqs started again from 1.
+	born time.Time
 }
 
 // DefaultCapacity is how many lines a ring keeps unless SIM_LOG_RING says
 // otherwise.
 const DefaultCapacity = 2000
 
-// New creates a ring that holds capacity lines.
+// DefaultMaxAge is how long a ring keeps a line unless SIM_LOG_MAX_AGE says
+// otherwise. A day covers any run anyone is still looking at; the lab keeps
+// no history of runs before that.
+const DefaultMaxAge = 24 * time.Hour
+
+// New creates a ring that holds capacity lines, for as long as their slots
+// are not needed.
 func New(capacity int) *Ring {
 	if capacity < 1 {
 		capacity = DefaultCapacity
 	}
-	return &Ring{lines: make([]Line, capacity), now: time.Now}
+	return &Ring{lines: make([]Line, capacity), now: time.Now, born: time.Now().UTC()}
+}
+
+// WithMaxAge makes the ring forget a line once it is older than maxAge;
+// zero or less keeps every line until its slot is needed. It returns r.
+func (r *Ring) WithMaxAge(maxAge time.Duration) *Ring {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if maxAge < 0 {
+		maxAge = 0
+	}
+	r.maxAge = maxAge
+	return r
 }
 
 // Default is the ring Install put behind the log package, for the
 // /sim/logs handler of a service that does not keep its own.
 var Default *Ring
 
-// Install puts a ring of SIM_LOG_RING lines (default 2000) behind the log
-// package, alongside its existing output, and returns it. Call it first in
-// main, so the ring holds the start-up lines too.
+// Install puts a ring of SIM_LOG_RING lines (default 2000), each kept for
+// SIM_LOG_MAX_AGE at most (a Go duration, default 24h; 0 for no limit),
+// behind the log package, alongside its existing output, and returns it.
+// Call it first in main, so the ring holds the start-up lines too.
 func Install() *Ring {
 	capacity := DefaultCapacity
 	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SIM_LOG_RING"))); err == nil && v > 0 {
 		capacity = v
 	}
-	r := New(capacity)
+	maxAge, bad := DefaultMaxAge, ""
+	if v := strings.TrimSpace(os.Getenv("SIM_LOG_MAX_AGE")); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d >= 0 {
+			maxAge = d
+		} else {
+			bad = v
+		}
+	}
+	r := New(capacity).WithMaxAge(maxAge)
 	log.SetOutput(io.MultiWriter(log.Writer(), r))
 	Default = r
+	if bad != "" {
+		log.Printf("logring: SIM_LOG_MAX_AGE=%q is not a duration such as 24h or 90m; keeping lines for %s", bad, maxAge)
+	}
 	return r
 }
 
@@ -98,9 +137,13 @@ func (r *Ring) Write(p []byte) (int, error) {
 
 // noise is the request lines that come from watching the lab rather than
 // from anything happening in it: the lab API's health probe every few
-// seconds, and reading these very logs. Kept, they would fill the ring with
-// the reader's own polling in an hour. They still go to stdout.
-var noise = regexp.MustCompile(`^(GET|HEAD) /(health|sim/logs)(\?.*)?$`)
+// seconds, and every read of the control surface — these very logs, the
+// sync's GET /sim/info, the dashboard's GET /sim/activity every second of
+// a run. Kept, they would fill the ring with the readers' own polling in an
+// hour, and the lab's log store with it for a day. What the lab *does* to a
+// sim (a reset, a return, a trap) is a POST or a DELETE, and stays. They
+// all still go to stdout.
+var noise = regexp.MustCompile(`^(GET|HEAD) /(health|sim/[^ ]*)(\?.*)?$`)
 
 func (r *Ring) add(text string) {
 	text = strings.TrimRight(stdPrefix.ReplaceAllString(text, ""), "\r")
@@ -113,12 +156,33 @@ func (r *Ring) add(text string) {
 	if r.n < len(r.lines) {
 		r.n++
 	}
+	r.expire()
+}
+
+// expire forgets the oldest lines while they are older than maxAge. Lines
+// are stamped as they are added, so the oldest held line is the first to
+// go, and what is left is still one unbroken run of seqs. Called with mu
+// held.
+func (r *Ring) expire() {
+	if r.maxAge <= 0 {
+		return
+	}
+	cutoff := r.now().UTC().Add(-r.maxAge)
+	for r.n > 0 {
+		oldest := (r.next - r.n + len(r.lines)) % len(r.lines)
+		if !r.lines[oldest].At.Before(cutoff) {
+			return
+		}
+		r.lines[oldest] = Line{}
+		r.n--
+	}
 }
 
 // Held is how many lines the ring holds, and how many it can.
 func (r *Ring) Held() (held, capacity int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.expire()
 	return r.n, len(r.lines)
 }
 
@@ -129,7 +193,8 @@ type Page struct {
 	// looked at, matched or not, so a filtered reader still moves forward.
 	Next int64 `json:"next"`
 	// Dropped counts lines after since that the ring no longer holds: the
-	// reader fell behind, and the gap is said rather than silent.
+	// reader fell behind, or the lines outlived the ring's age limit, and
+	// the gap is said rather than silent.
 	Dropped int64 `json:"dropped"`
 }
 
@@ -139,6 +204,7 @@ type Page struct {
 func (r *Ring) Read(since int64, hasSince bool, limit int, q string) Page {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.expire()
 	q = strings.ToLower(q)
 	match := func(l Line) bool { return q == "" || strings.Contains(strings.ToLower(l.Text), q) }
 	at := func(i int) Line { // i-th held line, oldest first
@@ -159,8 +225,10 @@ func (r *Ring) Read(since int64, hasSince bool, limit int, q string) Page {
 		return page
 	}
 
+	// With every line aged out the ring holds none, but the seqs it gave
+	// out are still gone: a reader before them is told so.
 	oldest := r.seq - int64(r.n) + 1
-	if r.n > 0 && since < oldest-1 {
+	if since < oldest-1 {
 		page.Dropped = oldest - 1 - since
 	}
 	for i := 0; i < r.n; i++ {
@@ -206,10 +274,11 @@ func (r *Ring) Handler(service string) http.HandlerFunc {
 		}
 		page := r.Read(since, hasSince, limit, qs.Get("q"))
 		httputilx.WriteJSON(w, 200, map[string]any{
-			"service": service,
-			"lines":   page.Lines,
-			"next":    page.Next,
-			"dropped": page.Dropped,
+			"service":    service,
+			"started_at": r.born,
+			"lines":      page.Lines,
+			"next":       page.Next,
+			"dropped":    page.Dropped,
 		})
 	}
 }

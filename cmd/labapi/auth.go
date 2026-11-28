@@ -84,6 +84,7 @@ var routeClasses = map[string]string{
 	"GET /v1/stand-ins":                classAdmin,
 	"POST /v1/stand-ins/{id}":          classAdmin,
 	"GET /v1/logs":                     classAdmin,
+	"DELETE /v1/logs":                  classAdmin,
 	"GET /v1/services/{id}/logs":       classAdmin,
 	"POST /v1/actions/settlement-pull": classAdmin,
 	"POST /v1/environments":            classAdmin,

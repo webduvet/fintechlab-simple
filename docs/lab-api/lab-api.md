@@ -138,6 +138,16 @@ Lines from several sims are merged by `at`. The cursor is opaque and holds
 one `seq` per sim. `services` omitted means every sim. A sim that does not
 answer is listed under `unreachable` and does not stop the rest.
 
+**[DECIDED 2026-11-28: the lab keeps the lines]** A read no longer calls
+every sim. The lab API reads each sim's ring once a second and stores what
+is new in `logs.db` on its volume, so a line outlives the process that
+printed it and a run is kept whole: a day of lines, at most 500,000. The
+cursor is the store's line id; `before` reads back; `DELETE /v1/logs`
+deletes for everyone; a platform pushes its own lines with
+`POST /v1/logs`. The sims are unchanged — the ring is the buffer between
+two reads — and none calls the lab API. The reference is
+[api/lab-api.md](../api/lab-api.md#get-v1logs).
+
 ## 8. The clock
 
 | Route | Forwards to |

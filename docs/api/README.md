@@ -135,12 +135,15 @@ armed and how many steps are pending (see [Traps](#traps)).
 
 **`GET /sim/logs?since=&limit=&q=`** — the process's own log lines, what
 `podman logs` shows, kept in a ring of the last `SIM_LOG_RING` lines
-(default 2000). Stdout is unchanged. The ring leaves out the request lines
-for `GET /health` and `GET /sim/logs` — the lab API's probe and the reading
-of the logs themselves — so watching the lab does not fill it.
+(default 2000), none older than `SIM_LOG_MAX_AGE` (default `24h`), in
+memory: a restart empties it. Stdout is unchanged. The ring leaves out the request lines
+for `GET /health` and every `GET /sim/…` — the lab API's probe, its sync,
+the dashboard's reads and the reading of the logs themselves — so watching
+the lab does not fill it; what the lab does to a service (a `POST` or a
+`DELETE` on `/sim/…`) stays.
 
 ```json
-{"service": "banking-circle",
+{"service": "banking-circle", "started_at": "2026-11-07T08:00:01Z",
  "lines": [{"seq": 1841, "at": "2026-11-07T09:14:02.114Z", "text": "banking-circle: …"}],
  "next": 1841, "dropped": 0}
 ```
@@ -242,8 +245,9 @@ API as `/v1/services/{id}/sim/traps…`):
 Hooks so far: Banking Circle's `payment.outgoing` and B4B's
 `payment.create` — each in its service's reference. `400` for a scope
 the service does not honour. The lab API resets the whole lab in one call,
-in order, with `POST /v1/lab/reset`, and reads every service's log lines
-merged with `GET /v1/logs` ([lab-api.md](lab-api.md)).
+in order, with `POST /v1/lab/reset`, and keeps every service's log lines —
+read from each ring once a second into its own store, so they outlive a
+restart — behind `GET /v1/logs` ([lab-api.md](lab-api.md#get-v1logs)).
 
 ## Which to call
 

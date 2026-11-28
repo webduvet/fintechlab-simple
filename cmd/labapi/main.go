@@ -69,6 +69,9 @@ type app struct {
 	// regs are the environments' merchant registries, loaded on first use.
 	regMu sync.Mutex
 	regs  map[string]*console.Registry
+	// logs is every service's log lines, read from their rings into the
+	// lab's log store (logs.go).
+	logs *logCollector
 }
 
 func main() {
@@ -114,6 +117,11 @@ func main() {
 		a.db = db
 	}
 
+	// The lab's logs, beside the database (logs.go): LAB_LOG_DB=off keeps
+	// them in memory.
+	a.logs = openLogs(env("LAB_LOG_DB", filepath.Join(a.dataDir, "logs.db")))
+	defer a.logs.store.Close()
+
 	a.bc = &console.BankingCircleBank{BaseURL: a.controlURL("banking-circle"), Client: plain}
 	a.banks = console.NewBanks(
 		&console.CoreLedgerBank{BaseURL: a.controlURL("bank"), Client: plain},
@@ -128,6 +136,7 @@ func main() {
 	defer cancel()
 	go a.mon.Run(ctx)
 	go a.syncCustomers(ctx, envDuration("LAB_SYNC_INTERVAL", 5*time.Second))
+	go a.runLogs(ctx, envDuration("LAB_LOG_POLL", defaultLogPoll))
 
 	log.Printf("lab-api listening on %s (auth: %s)", addr, map[bool]string{true: "bearer token", false: "none"}[a.token != ""])
 	log.Fatal(http.ListenAndServe(addr, logReq(a.routes())))

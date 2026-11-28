@@ -131,7 +131,23 @@ var opSpecs = map[string]opSpec{
 		"force":    boolean("reset even while the lab clock is held (a settlement run in flight)"),
 		"services": list("only these services, in reset order; lab-api is the merchant registry", str("a service id")),
 	})},
-	"GET /v1/logs": {Query: append([]param{{Name: "services", About: "comma-separated service ids; omitted, every lab service"}}, logQuery...)},
+	"GET /v1/logs": {Query: []param{
+		{Name: "services", About: "comma-separated service ids (a lab service, or a platform that pushed lines); omitted, every one"},
+		{Name: "since", About: "a previous answer's next: the oldest limit lines after it"},
+		{Name: "before", About: "a previous answer's prev: the newest limit lines before it, to read further back"},
+		{Name: "limit", Type: "integer", About: "1 to 1000, default 200"},
+		{Name: "q", About: "case-insensitive substring filter on the text"},
+	}},
+	"DELETE /v1/logs": {Bodyless: true, Query: []param{
+		{Name: "services", About: "comma-separated service ids; omitted, every line of every service"},
+	}},
+	"POST /v1/logs": {BodyRequired: true, Body: obj(map[string]any{
+		"service": str("the name the lines are shown under: lower-case letters, digits, '.', '-', '_'; not a lab service's"),
+		"lines": list("1 to 1000 lines, oldest first", obj(map[string]any{
+			"at":   str("when it was printed, RFC 3339 on the wall clock; default now"),
+			"text": str("the line, at most 64 KiB"),
+		}, "text")),
+	}, "service", "lines")},
 	"POST /v1/stand-ins/{id}": {BodyRequired: true, Body: obj(map[string]any{
 		"connected": boolean("connect or disconnect the wiring the stand-in owns"),
 		"shown":     boolean("show or hide its card and its hops"),
