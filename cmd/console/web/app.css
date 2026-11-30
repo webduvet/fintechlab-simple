@@ -588,11 +588,18 @@ input:focus, select:focus, textarea:focus {
 .logv-bar input { width: auto; flex: 1 1 240px; max-width: 460px; font-family: var(--mono); font-size: 11.5px; }
 .logv-count { margin-left: auto; font: 11.5px var(--mono); color: var(--text-faint); font-variant-numeric: tabular-nums; }
 
-/* The lines themselves: one box that takes the height and scrolls on its
-   own, so the filters stay put while you read. Mono throughout -- every
+/* The view is a column (renderView sets .is-logs on the content): the
+   filters and notes keep their height and the lines take what is left, so
+   the filters never scroll away. Only a window too short for even that
+   scrolls as a whole. */
+.content.is-logs { display: flex; flex-direction: column; padding-bottom: 14px; }
+.content.is-logs > * { flex: none; }
+
+/* The lines themselves: the one box that scrolls. Mono throughout -- every
    part of a log line is something you might paste into a terminal. */
+.content.is-logs > .logv { flex: 1 1 auto; }
 .logv {
-  height: calc(100vh - 250px); min-height: 320px;
+  min-height: 160px;
   overflow-y: auto; overflow-x: hidden;
   background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 4px 0;

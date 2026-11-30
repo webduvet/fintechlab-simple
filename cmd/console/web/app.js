@@ -3452,8 +3452,7 @@ function logsState() {
       service: '',        // the service filter; '' is every one
       q: '',              // the text filter
       open: new Set(),    // ids of lines opened in full
-      mark,               // Clear: lines at or before this (ms) are hidden here
-      showCleared: false,
+      mark,               // Hide old: lines at or before this (ms) are hidden here; null shows all
     };
   }
   return state.logs;
@@ -3548,7 +3547,7 @@ function logsVisible(L) {
   let filtered = 0;
   const out = [];
   for (const l of L.lines) {
-    if (L.mark && !L.showCleared && l.ms <= L.mark) { cleared++; continue; }
+    if (L.mark && l.ms <= L.mark) { cleared++; continue; }
     if ((L.service && l.service !== L.service) ||
         (q && !l.text.toLowerCase().includes(q) && !l.service.includes(q))) { filtered++; continue; }
     out.push(l);
@@ -3561,7 +3560,6 @@ const plural = (k, one, many = `${one}s`) => `${k.toLocaleString()} ${k === 1 ? 
 function renderLogs() {
   const L = logsState();
   const { out, cleared, filtered } = logsVisible(L);
-  const markedBefore = L.mark ? L.lines.filter((l) => l.ms <= L.mark).length : 0;
 
   // Every service the lab reads logs from, and every platform that pushed
   // some, with how many lines the page holds for each.
@@ -3576,15 +3574,20 @@ function renderLogs() {
   const options = [`<option value="">All services</option>`].concat(ids.map((id) =>
     `<option value="${esc(id)}" ${id === L.service ? 'selected' : ''}>${esc(id)}${counts[id] ? ` (${counts[id]})` : ''}</option>`));
 
+  // What the filters and Hide old leave out is said here, in the count,
+  // rather than in a banner: "12 of 116 lines · 104 old hidden".
   const shown = L.lines.length - cleared;
-  const count = filtered ? `Showing ${out.length.toLocaleString()} of ${plural(shown, 'line')}` : plural(out.length, 'line');
+  const count = (filtered ? `Showing ${out.length.toLocaleString()} of ${plural(shown, 'line')}` : plural(out.length, 'line')) +
+    (cleared ? ` · ${cleared.toLocaleString()} old hidden` : '');
   const target = L.service ? `every stored line of ${L.service}` : 'every stored line';
 
   const bar = `<div class="logv-bar">
       <select data-logs-service aria-label="Service">${options.join('')}</select>
       <input type="search" data-logs-q value="${esc(L.q)}" placeholder="Filter — a payment id, a MID, an error…" aria-label="Filter the lines">
       <span class="logv-count">${count}</span>
-      <button class="ghost small" data-action="logs-clear" title="Hide every line so far, in this browser only">Clear</button>
+      ${L.mark
+        ? `<button class="ghost small" data-action="logs-hide-old" title="Show the lines from before you hid them">Show old</button>`
+        : `<button class="ghost small" data-action="logs-hide-old" title="Hide every line so far, in this browser only: what arrives next has the list to itself">Hide old</button>`}
       <button class="danger small" data-action="logs-delete" data-service="${esc(L.service)}"
         title="Delete ${esc(target)} from the lab, for everyone">Delete…</button>
     </div>`;
@@ -3603,22 +3606,13 @@ function renderLogs() {
       `<span class="mono">${esc(svc)}</span> ${k}`).join(', ')}. The lab reads each service every second; more than
       <span class="mono">SIM_LOG_RING</span> lines (2000 unless set) in a second overflows it.</div>`);
   }
-  if (L.mark && markedBefore) {
-    notes.push(L.showCleared
-      ? `<div class="note">Showing the ${plural(markedBefore, 'line')} from before you cleared at
-          <span class="mono">${esc(clockMs(L.mark))}</span>. <button class="ghost small" data-action="logs-show-cleared">Hide them</button></div>`
-      : `<div class="note">Cleared at <span class="mono">${esc(clockMs(L.mark))}</span> — ${plural(markedBefore, 'earlier line')}
-          hidden here, in this browser. The lab still keeps them; <b>Delete…</b> removes them for everyone.
-          <button class="ghost small" data-action="logs-show-cleared">Show them</button></div>`);
-  }
-
   let body;
   if (L.next === null && !L.error) {
     body = `<div class="empty">Reading the lab's logs…</div>`;
   } else if (!out.length) {
     body = `<div class="empty">${
       filtered ? `No line matches — the filter hides all ${shown.toLocaleString()}.`
-      : cleared ? 'Nothing since you cleared. Lines land here as the services print them — run a settlement and watch them arrive.'
+      : cleared ? 'Nothing new since you hid the old lines. Lines land here as the services print them — run a settlement and watch them arrive.'
       : 'Nothing logged yet. Every service\'s lines land here within a second of it printing them — run a settlement, or call a vendor, and watch them arrive.'}</div>`;
   } else {
     const drawn = out.slice(-L.show);
@@ -3653,7 +3647,7 @@ function renderLogs() {
 
   return `${bar}${notes.join('')}
     <div class="logv" data-keep-scroll="logs" data-stick-bottom>${body}</div>
-    <div class="log-foot">${keptNote} Clear hides lines here only; Delete removes them for everyone,
+    <div class="log-foot">${keptNote} Hide old hides lines in this browser only; Delete removes them for everyone,
       and what each service printed stays in its container's own log.${envNote}</div>`;
 }
 
@@ -4192,20 +4186,19 @@ const ACTIONS = {
     toast('Batch deleted', `${r.deleted}: ${r.merchants} merchant(s) gone from the registry`);
   },
   refresh: async () => { },
-  /* Clear and its undo are this browser's alone: a mark at the newest line
-     read (on the lab's clock, not this machine's), kept in localStorage.
-     Nothing is deleted from any service. */
-  'logs-clear': async () => {
+  /* Hide old / Show old is this browser's alone: a mark at the newest line
+     read (on the lab's clock, not this machine's), kept in localStorage, or
+     none. Nothing is deleted from the lab. */
+  'logs-hide-old': async () => {
     const L = logsState();
-    const newest = L.lines.length ? L.lines[L.lines.length - 1].ms : Date.now();
-    L.mark = newest;
-    L.showCleared = false;
+    if (L.mark) {
+      L.mark = null;
+      try { localStorage.removeItem('console-logs-mark'); } catch (_) { /* private window */ }
+      return;
+    }
+    L.mark = L.lines.length ? L.lines[L.lines.length - 1].ms : Date.now();
     L.open.clear();
-    try { localStorage.setItem('console-logs-mark', String(newest)); } catch (_) { /* private window */ }
-  },
-  'logs-show-cleared': async () => {
-    const L = logsState();
-    L.showCleared = !L.showCleared;
+    try { localStorage.setItem('console-logs-mark', String(L.mark)); } catch (_) { /* private window */ }
   },
   /* Lines arrive above what is being read, so the next render keeps the
      distance from the bottom rather than from the top: the line under the
@@ -4469,6 +4462,9 @@ function renderView() {
     return;
   }
   lastLogsPage = state.view === 'logs' ? page : null;
+  // On the Logs view the content is a column: the filters stay put and the
+  // lines take the height that is left, the one thing that scrolls.
+  content.classList.toggle('is-logs', state.view === 'logs');
   // Keep the scroll position across a re-render. The poll rebuilds the
   // view every few seconds, and a page that jumps back to the top while
   // you are reading the retry table is a page you close.

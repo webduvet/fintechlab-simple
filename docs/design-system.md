@@ -981,8 +981,8 @@ height.
 ```html
 <div class="logv-bar">                       <!-- filters, then the actions -->
   <select data-logs-service>…</select> <input data-logs-q placeholder="Filter…">
-  <span class="logv-count">412 lines</span>
-  <button class="ghost small" data-action="logs-clear">Clear</button>
+  <span class="logv-count">412 lines · 104 old hidden</span>
+  <button class="ghost small" data-action="logs-hide-old">Show old</button>
   <button class="danger small" data-action="logs-delete">Delete…</button>
 </div>
 <div class="logv" data-keep-scroll="logs" data-stick-bottom>
@@ -997,6 +997,9 @@ height.
 </div>
 ```
 
+- **The filters never scroll away.** The view lays the content out as a
+  column: the filter bar and any notes keep their height, the lines take
+  what is left and are the one thing that scrolls.
 - **A line is mono, all of it.** Time (wall clock, to the millisecond, so
   two services' lines in the same second still read in order), the
   service in a fixed dim column — `name@env` for a line a platform pushed
@@ -1020,16 +1023,20 @@ height.
   what the page holds, then *Load 1,000 older lines from the lab* reads the
   page before them (`before=`). The page holds 20,000 at most and says so
   by offering the button again.
-- **Filters say what they hide** (contract 10): "Showing 40 of 412". The
+- **Filters say what they hide** (contract 10), in the count beside them
+  rather than in a banner: "Showing 40 of 412 lines · 104 old hidden". The
   text filter matches as you type, and is the one input that does **not**
   pause the poll — its value lives in app state on every keystroke and the
   re-render puts the focus and caret back, so there is nothing half-typed to
   lose, and a box that stopped following while it had focus would look
   broken.
-- **Clear hides; Delete deletes, and the two look different.** *Clear* is a
-  `.ghost`: this browser's mark, kept in `localStorage`, lines up to it
-  hidden, a note saying how many and a button to show them again — no one
-  else is affected. *Delete…* is a `.danger`: one `DELETE /v1/logs` (the
+- **Hide old hides; Delete deletes, and the two look different.** *Hide
+  old* is a `.ghost` toggle (labelled with its action, as every toggle is):
+  it hides every line so far, in this browser only — a mark kept in
+  `localStorage` — so what arrives next has the list to itself, and becomes
+  *Show old*, which brings them back. No banner: the count says how many
+  are hidden, and no one else is affected. *Delete…* is a `.danger`: one
+  `DELETE /v1/logs` (the
   picked service's lines, or every line), after a confirm that says it is
   for everyone and that each container's own log stays (contract 7). A page
   that sees the store's `generation` move — someone deleted — starts again

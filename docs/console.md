@@ -686,9 +686,10 @@ screen.
 - **It follows the newest line** while you are at the bottom, and stays put
   while you scroll up to read. *Load older lines* at the top reads further
   back, a thousand at a time.
-- **Clear** hides every line so far, in this browser only, so a run you are
-  about to start has the list to itself. *Show them* brings them back, and
-  nobody else is affected.
+- **Hide old** hides every line so far, in this browser only, so a run you
+  are about to start has the list to itself; the count says how many are
+  hidden. It becomes **Show old**, which brings them back. Nobody else is
+  affected.
 - **Delete…** removes lines from the lab for everyone — the picked
   service's, or every line — after asking. What each container printed to
   its own log stays.
