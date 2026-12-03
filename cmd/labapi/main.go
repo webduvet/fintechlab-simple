@@ -15,6 +15,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"os"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/webduvet/fintechlab-simple/internal/console"
 	"github.com/webduvet/fintechlab-simple/internal/labdb"
+	"github.com/webduvet/fintechlab-simple/internal/logring"
 )
 
 type app struct {
@@ -72,9 +74,19 @@ type app struct {
 	// logs is every service's log lines, read from their rings into the
 	// lab's log store (logs.go).
 	logs *logCollector
+	// ownLogs is the lab API's own ring, which the store reads as the
+	// lab-api service's; nil keeps the lab API out of the store.
+	ownLogs *logring.Ring
 }
 
 func main() {
+	// The lab API's own lines go to stdout and to a ring the lab's log
+	// store reads, as every sim's do (logs.go), so a call that failed is in
+	// the Logs view and not only in a toast. quiet is stdout alone: for the
+	// calls that come on a timer (logReq).
+	quiet := log.New(log.Writer(), "", log.LstdFlags)
+	ownLogs := logring.Install()
+
 	addr := env("LISTEN", ":8097")
 
 	// The lab API reaches every simulation on its control port: plain
@@ -92,6 +104,7 @@ func main() {
 		envAware:  map[string]bool{},
 		seederURL: strings.TrimRight(os.Getenv("LAB_SEEDER_URL"), "/"),
 		regs:      map[string]*console.Registry{},
+		ownLogs:   ownLogs,
 	}
 	// Every call to a control port names the environment the request is
 	// in (auth.go): the sims keep each environment's records apart.
@@ -139,7 +152,7 @@ func main() {
 	go a.runLogs(ctx, envDuration("LAB_LOG_POLL", defaultLogPoll))
 
 	log.Printf("lab-api listening on %s (auth: %s)", addr, map[bool]string{true: "bearer token", false: "none"}[a.token != ""])
-	log.Fatal(http.ListenAndServe(addr, logReq(a.routes())))
+	log.Fatal(http.ListenAndServe(addr, logReq(quiet, log.Default(), a.routes())))
 }
 
 func (a *app) routes() http.Handler {
@@ -211,12 +224,117 @@ func envDuration(k string, def time.Duration) time.Duration {
 	return def
 }
 
-func logReq(next http.Handler) http.Handler {
+// logReq logs each call to the API. One that comes on a timer -- a read,
+// a plugin renewing its card, a platform pushing its own lines -- goes to
+// quiet (stdout alone): the console and the platform make one every second
+// or so, and in the Logs view they would bury what happened. Any other
+// goes to loud (stdout and the lab API's ring, so the Logs view), and one
+// that fails is logged again with its status and its error: the message
+// the console's toast shows for a few seconds.
+func logReq(quiet, loud *log.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Health probes every few seconds drown out the calls that matter.
-		if strings.HasPrefix(r.URL.Path, "/v1") || strings.HasPrefix(r.URL.Path, "/api") {
-			log.Printf("%s %s", r.Method, r.URL.Path)
+		if !strings.HasPrefix(r.URL.Path, "/v1") && !strings.HasPrefix(r.URL.Path, "/api") {
+			next.ServeHTTP(w, r)
+			return
 		}
-		next.ServeHTTP(w, r)
+		if onATimer(r) {
+			quiet.Printf("%s %s", r.Method, r.URL.Path)
+			next.ServeHTTP(w, r)
+			return
+		}
+		loud.Printf("%s %s", r.Method, r.URL.Path)
+		rec := &failureRecorder{ResponseWriter: w}
+		next.ServeHTTP(rec, r)
+		if rec.status >= 400 {
+			where := ""
+			if env := r.Header.Get("Lab-Environment"); env != "" {
+				where = " in " + env
+			} else if env := r.URL.Query().Get("env"); env != "" {
+				where = " in " + env
+			}
+			loud.Printf("%s %s%s failed: HTTP %d: %s", r.Method, r.URL.Path, where, rec.status, rec.message())
+		}
 	})
+}
+
+// onATimer is whether r is one of the calls that come on a timer rather
+// than from someone doing something in the lab.
+func onATimer(r *http.Request) bool {
+	switch {
+	case r.Method == http.MethodGet || r.Method == http.MethodHead:
+		return true
+	case r.Method == http.MethodPost:
+		switch r.URL.Path {
+		case "/v1/plugins", "/api/plugins", "/v1/logs":
+			return true
+		}
+	}
+	return false
+}
+
+// failureRecorder passes an answer through as it is written, and keeps the
+// start of its body when its status is an error, for logReq to say why.
+type failureRecorder struct {
+	http.ResponseWriter
+	status int
+	body   []byte
+}
+
+// Enough of an error answer for its message; a log line, not the answer.
+const (
+	maxFailureBody = 8 << 10
+	maxFailureNote = 2000
+)
+
+func (f *failureRecorder) WriteHeader(code int) {
+	if f.status == 0 && code >= 200 {
+		f.status = code
+	}
+	f.ResponseWriter.WriteHeader(code)
+}
+
+func (f *failureRecorder) Write(p []byte) (int, error) {
+	if f.status == 0 {
+		f.status = http.StatusOK
+	}
+	if f.status >= 400 && len(f.body) < maxFailureBody {
+		f.body = append(f.body, p[:min(len(p), maxFailureBody-len(f.body))]...)
+	}
+	return f.ResponseWriter.Write(p)
+}
+
+// Flush and Unwrap keep a streamed answer streaming through the recorder.
+func (f *failureRecorder) Flush() {
+	if fl, ok := f.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (f *failureRecorder) Unwrap() http.ResponseWriter { return f.ResponseWriter }
+
+// message is what the console's toast shows for the answer: its error, or
+// its message (a platform's own answer, passed through), or its text, on
+// one line.
+func (f *failureRecorder) message() string {
+	msg := string(f.body)
+	var e struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(f.body, &e) == nil {
+		if e.Error != "" {
+			msg = e.Error
+		} else if e.Message != "" {
+			msg = e.Message
+		}
+	}
+	msg = strings.Join(strings.Fields(msg), " ")
+	if msg == "" {
+		return http.StatusText(f.status)
+	}
+	if len(msg) > maxFailureNote {
+		msg = strings.ToValidUTF8(msg[:maxFailureNote], "") + "…"
+	}
+	return msg
 }

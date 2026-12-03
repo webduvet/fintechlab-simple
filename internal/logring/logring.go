@@ -178,6 +178,11 @@ func (r *Ring) expire() {
 	}
 }
 
+// StartedAt is when the ring was made, which is when its process started:
+// GET /sim/logs answers it as started_at, for a reader in the same process
+// that reads the ring without it.
+func (r *Ring) StartedAt() time.Time { return r.born }
+
 // Held is how many lines the ring holds, and how many it can.
 func (r *Ring) Held() (held, capacity int) {
 	r.mu.Lock()

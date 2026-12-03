@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/webduvet/fintechlab-simple/internal/httputilx"
+	"github.com/webduvet/fintechlab-simple/internal/logring"
 	"github.com/webduvet/fintechlab-simple/internal/logstore"
 	"github.com/webduvet/fintechlab-simple/internal/tenant"
 )
@@ -30,6 +31,10 @@ import (
 // rather than one call to every service. The ring is the buffer between two
 // reads. No service changes for this, and none calls out to the lab API: the
 // lab API reads them, as it does for everything else.
+//
+// The lab API's own lines are a ring too (logring.Install in main), read
+// here in the process as the lab-api service's: what it did, and every call
+// to it that failed, with the error the console's toast showed.
 //
 // A platform under test has no ring the lab reads; it may push its own
 // lines (POST /v1/logs), and they sit in the same timeline.
@@ -151,14 +156,10 @@ func (a *app) pruneLogs(ctx context.Context) {
 
 // ringPage is one answer of a service's GET /sim/logs.
 type ringPage struct {
-	StartedAt string `json:"started_at"`
-	Lines     []struct {
-		Seq  int64     `json:"seq"`
-		At   time.Time `json:"at"`
-		Text string    `json:"text"`
-	} `json:"lines"`
-	Next    int64 `json:"next"`
-	Dropped int64 `json:"dropped"`
+	StartedAt string         `json:"started_at"`
+	Lines     []logring.Line `json:"lines"`
+	Next      int64          `json:"next"`
+	Dropped   int64          `json:"dropped"`
 }
 
 // collectLogs is one round: every lab service's ring read from where the
@@ -271,6 +272,10 @@ func (a *app) readRing(ctx context.Context, id string, cur logstore.Cursor) ([]l
 
 // fetchRing is one GET /sim/logs on a service's control port.
 func (a *app) fetchRing(ctx context.Context, id string, v url.Values, into *ringPage) error {
+	if id == labAPIService && a.ownLogs != nil {
+		a.readOwnRing(v, into)
+		return nil
+	}
 	svc, ok := a.labService(id)
 	if !ok {
 		return fmt.Errorf("not in the catalogue")
@@ -308,7 +313,24 @@ func (a *app) logSourcesLive() []string {
 			ids = append(ids, s.ID)
 		}
 	}
+	if a.ownLogs != nil && !slices.Contains(ids, labAPIService) {
+		ids = append(ids, labAPIService)
+	}
 	return ids
+}
+
+// readOwnRing is fetchRing for the lab API's own ring: the page its
+// GET /sim/logs would answer, read in this process rather than over HTTP.
+func (a *app) readOwnRing(v url.Values, into *ringPage) {
+	since, _ := strconv.ParseInt(v.Get("since"), 10, 64)
+	limit, _ := strconv.Atoi(v.Get("limit"))
+	p := a.ownLogs.Read(since, true, limit, "")
+	*into = ringPage{
+		StartedAt: a.ownLogs.StartedAt().Format(time.RFC3339Nano),
+		Lines:     p.Lines,
+		Next:      p.Next,
+		Dropped:   p.Dropped,
+	}
 }
 
 // logServicesParam is a services= list: lab services, and anything that

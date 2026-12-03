@@ -241,6 +241,15 @@ newest 500,000 lines (`LAB_LOG_MAX_LINES`), and until someone deletes it
 calls no service, so a line printed in the last second may be the next
 read's.
 
+The lab API's own lines are there too, as the service `lab-api`: what it
+logs, each call that changes something (`POST /v1/settlement-files/publish`),
+and each such call that failed, with its status and the error its caller
+was given (`POST /v1/platform/poll in sbx failed: HTTP 500: Failed to
+download ER file …`). That error is the one the console's toast shows
+briefly, so it is still here after the toast is gone. Calls that come on
+a timer go to stdout only: every read, a plugin renewing its card
+(`POST /v1/plugins`) and a platform pushing lines (`POST /v1/logs`).
+
 **Query parameters**
 
 | | |

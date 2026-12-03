@@ -677,7 +677,9 @@ lab API reads every service's lines once a second into `logs.db` on its
 volume ([api/lab-api.md](api/lab-api.md#get-v1logs)), so a service's last
 lines are still here after it crashed or restarted. The view reads
 `GET /v1/logs`, the call an agent makes, every two seconds while it is on
-screen.
+screen. The lab API is one of the services, `lab-api`. A button that fails
+puts its error in a toast for a few seconds, and the same error stays here
+as a `lab-api` line: `POST /v1/platform/poll in sbx failed: HTTP 500: …`.
 
 - **Pick a service, or filter** by any text — a payment id, a MID, an
   error. The count says how many lines the filters hide.

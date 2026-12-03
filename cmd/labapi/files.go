@@ -429,6 +429,9 @@ func (a *app) publishSettlementFiles(w http.ResponseWriter, r *http.Request) {
 	for _, p := range picks {
 		res, err := a.publishOne(r.Context(), p.name, p.path, wire)
 		if err != nil {
+			// The answer is a 200 when another file published: said here
+			// too, so the Logs view has it after the toast has gone.
+			log.Printf("lab-api: publish: %s in %s: %v", p.name, scopeOf(r.Context()), err)
 			results = append(results, map[string]any{"name": p.name, "error": err.Error()})
 			continue
 		}
