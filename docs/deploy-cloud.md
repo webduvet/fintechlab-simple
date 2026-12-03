@@ -122,6 +122,15 @@ VPC console does the same (*Managed prefix lists* → the list → *Modify*).
   against the account's quota and refuses a size below what a list holds.
   Shrinking the allowlist while growing the console list is one update;
   the other way round is two (shrink the console list first).
+- **Changing a rule replaces the group.** With the lists filling the
+  group, CloudFormation cannot replace a single rule (a new port is a new
+  rule): it creates the new rule before it deletes the old one, and a full
+  group refuses it with *The maximum number of rules per security group has
+  been reached*. So each group's description names every port its rules
+  open. A port change changes the description, which replaces the whole
+  group: the new rules go into a new, empty group, the host moves to it in
+  place, and the old group goes after. `go test ./deploy/aws` fails on a
+  port the description does not name.
 - **Who may edit them.** Anyone whose role can call
   `ec2:ModifyManagedPrefixList` on them — an account administrator, or a
   role given the stack's `AllowListEditorsPolicyArn` output: a policy for

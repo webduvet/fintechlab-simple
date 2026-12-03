@@ -204,10 +204,19 @@ Resources:
             Action: cloudformation:DescribeStacks
             Resource: !Ref AWS::StackId
 
+  # The lists' sizes fill this group's rules, so a rule cannot be changed in
+  # place: a new port or prefix list replaces the rule, and CloudFormation
+  # creates the new rule before it deletes the old one, which a full group
+  # refuses ("The maximum number of rules per security group has been
+  # reached"). So the description names every port the rules open, and a
+  # replacement property: changing a port changes it, which replaces the
+  # whole group. The new rules go into the new, empty group, the host moves
+  # to it, and the old group goes after. template_test.go holds the
+  # description to the rules. The same holds for WebSecurityGroup.
   SecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: fintechlab lab ports, open to the allowlist only
+      GroupDescription: "fintechlab lab: 8080-8094, 8097 and 2222 for the allowlist, 8080-8094 for the console list"
       VpcId: !Ref Vpc
       SecurityGroupEgress:
         - IpProtocol: "-1"
@@ -275,7 +284,7 @@ Resources:
     Type: AWS::EC2::SecurityGroup
     Condition: HasDomain
     Properties:
-      GroupDescription: fintechlab lab console on https, for the allowlists; port 80 for the ACME challenge and a redirect
+      GroupDescription: "fintechlab lab console on https: 443 for the allowlists, 80 for the ACME challenge and a redirect"
       VpcId: !Ref Vpc
       SecurityGroupIngress:
         - IpProtocol: tcp
